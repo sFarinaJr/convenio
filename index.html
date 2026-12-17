@@ -597,7 +597,7 @@
         <div class="card kpi-card liquido">
           <span class="kpi-label">Repasse Líquido</span>
           <span id="kpi-liquido" class="kpi-value">R$ 0,00</span>
-          <span class="kpi-subtext">Valor líquido após impostos</span>
+          <span class="kpi-subtext">Valor líquido após glosas e impostos</span>
         </div>
         <div class="card kpi-card glosa">
           <span class="kpi-label">Total de Glosas</span>
@@ -1146,7 +1146,8 @@
           type: 'guide_total',
           index: match.index,
           informado: parseFloat(match[1].replace(/\./g, '').replace(',', '.')),
-          processado: parseFloat(match[1].replace(/\./g, '').replace(',', '.')),
+          // Bruto = coluna "Pago" (já sem a glosa), não "Apresentado"
+          processado: parseFloat(match[3].replace(/\./g, '').replace(',', '.')),
           glosa: parseFloat(match[2].replace(/\./g, '').replace(',', '.')),
           franquia: 0,
           liberado: parseFloat(match[3].replace(/\./g, '').replace(',', '.'))
@@ -1936,9 +1937,12 @@
     function storeHistory(list) {
       try { localStorage.setItem(HISTORY_KEY, JSON.stringify(list)); return true; } catch (e) { return false; }
     }
+    function historyId(data, company, bruto) {
+      return company + '|' + data.map(p => p.code).join(',') + '|' + bruto.toFixed(2);
+    }
     function saveToHistory(data, company, taxRate) {
       const bruto = data.reduce((a, p) => a + p.totals.processado, 0);
-      const sig = company + '|' + data.map(p => p.code).join(',') + '|' + bruto.toFixed(2);
+      const sig = historyId(data, company, bruto);
       const entry = { id: sig, ts: Date.now(), company, taxRate, bruto, data };
       let list = loadHistory().filter(h => h.id !== sig);
       list.unshift(entry);
@@ -2008,7 +2012,33 @@
       showReport(JSON.parse(JSON.stringify(h.data)), h.company, h.taxRate);
       window.scrollTo(0, 0);
     }
+    // Relatórios da Unimed salvos antes de 17/12/2026 usavam o valor "Apresentado" (com glosa) como bruto.
+    // Só o parser da Unimed grava protocol vazio, e o valor pago já está salvo em "liberado".
+    function fixUnimedHistory(list) {
+      let changed = false;
+      list.forEach(h => {
+        let touched = false;
+        h.data.forEach(p => {
+          p.guides.forEach(g => {
+            if (g.protocol === '' && g.totals && g.totals.processado !== g.totals.liberado) {
+              g.totals.processado = g.totals.liberado;
+              touched = true;
+            }
+          });
+          if (touched) p.totals.processado = parseFloat(p.guides.reduce((a, g) => a + (g.totals ? g.totals.processado : 0), 0).toFixed(2));
+        });
+        if (!touched) return;
+        changed = true;
+        applyTax(h.data, h.taxRate);
+        h.bruto = h.data.reduce((a, p) => a + p.totals.processado, 0);
+        h.id = historyId(h.data, h.company, h.bruto);
+      });
+      // o mesmo PDF pode já ter sido reprocessado: mantém o mais recente
+      return changed ? list.filter((h, i) => list.findIndex(x => x.id === h.id) === i) : null;
+    }
     document.getElementById('btn-new').addEventListener('click', resetAppState);
+    const fixedHistory = fixUnimedHistory(loadHistory());
+    if (fixedHistory) storeHistory(fixedHistory);
     renderHistory();
 
     // ---- Modal de configurações ----
